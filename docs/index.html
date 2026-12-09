@@ -1,0 +1,116 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Option Buyer Screen</title>
+<link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="icon-192.png"><link rel="apple-touch-icon" href="icon-192.png">
+<meta name="theme-color" content="#14213D"><meta name="claude:search" content="Mobile screener for NSE F&amp;O stocks. Shows cards for stocks where futures buildup, a 20-day breakout and delivery agree, with a suggested option, IV versus realised volatility, breakeven move and liquidity.">
+<style>
+:root{--bg:#EEF2F6;--panel:#fff;--ink:#14213D;--mute:#5B6B82;--line:#D5DDE7;--up:#0F8B6C;--dn:#B3413A;--gold:#C98A12;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#0F1726;--panel:#172236;--ink:#E6ECF5;--mute:#93A3BA;--line:#2A3A55;--up:#3CC79F;--dn:#EF7A70;--gold:#E8B04A;color-scheme:dark}}
+*{box-sizing:border-box}html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 "Segoe UI",system-ui,sans-serif;font-variant-numeric:tabular-nums;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+header{padding:16px 16px 4px}h1{margin:0;font-size:21px;letter-spacing:-.01em}#asof{color:var(--mute);font-size:13px}
+.note,details{margin:10px 12px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 14px;font-size:13px}
+summary{cursor:pointer;font-weight:600;font-size:14px}details[open] summary{margin-bottom:8px}
+label{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:5px 0}
+input[type=number],select,textarea{font:inherit;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:6px 8px}
+input[type=number]{width:84px}textarea{width:100%;height:84px;font:12px/1.4 ui-monospace,Consolas,monospace}
+input[type=checkbox]{width:20px;height:20px}
+.card{margin:10px 12px;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:12px 14px}
+.top{display:flex;align-items:center;gap:8px}.top h3{margin:0;font-size:18px;flex:1}.up{color:var(--up)}.dn{color:var(--dn)}.ok{color:var(--up)}.bad{color:var(--dn)}
+.star{background:none;border:0;color:var(--gold);font-size:22px;padding:0 2px;cursor:pointer;min-width:32px;min-height:32px}
+.pips{display:inline-flex;gap:4px}.pips i{width:11px;height:11px;border-radius:50%;border:1.5px solid var(--gold)}.pips i.on{background:var(--gold)}
+.score{font-size:12px;color:var(--mute)}
+.badge{display:inline-block;margin:6px 6px 0 0;padding:0 7px;border:1px solid var(--dn);border-radius:6px;color:var(--dn);font-size:12px}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}.chip{padding:3px 9px;border-radius:999px;background:var(--bg);border:1px solid var(--line);font-size:12.5px}.chip.ok{border-color:var(--up)}
+.opt{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px;padding:8px 0;border-top:1px solid var(--line)}.opt b{font-size:17px}.opt .p{margin-left:auto;font-weight:600}
+small{display:block;color:var(--mute);font-size:12px;line-height:1.35}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;border-top:1px solid var(--line);padding-top:8px}.grid b{font-size:16px}
+.foot{margin-top:6px}.foot a{color:var(--mute);font-size:12px}
+.empty,footer{margin:16px;color:var(--mute);font-size:12px}
+table{border-collapse:collapse;width:100%;font-size:12px}th,td{padding:5px 4px;text-align:left;border-bottom:1px solid var(--line)}
+</style></head><body>
+<header><h1>Option buyer screen</h1><div id="asof">Loading…</div></header>
+<div class="note" id="market"></div>
+<details><summary>Filters and events</summary>
+ <label>Signals agreeing <select id="minAgree"><option value="1">1+</option><option value="2">2+</option><option value="3">All 3</option></select></label>
+ <label>Hide IV or price spikes <input type="checkbox" id="noSpike"></label>
+ <label>Hide illiquid options <input type="checkbox" id="noIlliq"></label>
+ <label>Expiry 25+ trading days out <input type="checkbox" id="longExp"></label>
+ <label>Min trades in contract <input type="number" id="minTrades" min="0"></label>
+ <label>Min open interest (lots) <input type="number" id="minOi" min="0"></label>
+ <label style="display:block">Known catalysts, one per line: SYMBOL,YYYY-MM-DD,note<textarea id="cat" placeholder="INFY,2027-01-15,Q3 results"></textarea></label>
+</details>
+<main id="cards"></main>
+<details id="bt"><summary>Backtest of the signals</summary><div id="btbody"></div></details>
+<footer>Screening aid only, not investment advice. Data is NSE end-of-day bhavcopy, refreshed each evening. IV is back-solved from closing prices (Black-Scholes, 6.5% rate, no dividends). Check the live bid-ask spread on NSE or your broker before trading.</footer>
+<script>
+const $ = s => document.querySelector(s), f = (x, d = 1) => x == null || isNaN(x) ? '–' : x.toFixed(d), pct = x => x ? (x * 100).toFixed(1) + '%' : '–';
+const esc = s => String(s || '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const LS = { get: (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } }, set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} } };
+const dte = (a, b) => (new Date(b) - new Date(a)) / 864e5, dshort = iso => new Date(iso + 'T00:00:00Z').toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+let D = null, P = { minAgree: 2, noSpike: true, noIlliq: true, longExp: true, minTrades: 50, minOi: 100, ...LS.get('prefs', {}) }, W = LS.get('watch', {}), CAT = LS.get('cat', '');
+
+function parseCat(txt, from) { const m = {};
+  for (const l of txt.split('\n')) { const [s, d, ...w] = l.split(',').map(x => x.trim()); if (!s || !/^\d{4}-\d\d-\d\d$/.test(d || '') || d < from) continue;
+    const S = s.toUpperCase(); if (!m[S] || d < m[S].date) m[S] = { date: d, what: w.join(' ') }; } return m; }
+
+function build() {
+  const cats = parseCat(CAT, D.asOf);
+  return D.stocks.map(st => {
+    const c = cats[st.s], minD = c ? Math.max(P.longExp ? 35 : 7, dte(D.asOf, c.date) + 2) : (P.longExp ? 35 : 15); // 25 trading days ≈ 35 calendar days
+    const o = st.opts.find(o => dte(D.asOf, o.ex) >= minD) || st.opts.at(-1) || null;
+    const ivU = o?.iv || st.atmIv, ratio = ivU && st.hv ? ivU / st.hv : null, ivSpike = o?.ivSpike ?? st.atmSpike, be = o ? o.be / o.typ : null;
+    const catIn = !!(c && o && c.date <= o.ex), bad = [];
+    if (o && o.trades < P.minTrades) bad.push('few trades'); if (o && o.oiLots < P.minOi) bad.push('low OI');
+    const score = st.agree * 2 + (ratio == null ? 0 : ratio < 1 ? 2 : ratio < 1.2 ? 1 : 0) + (catIn ? 1 : 0) - (ivSpike ? 2 : 0) - (st.pxSpike ? 1 : 0);
+    return { ...st, o, c, ivU, ratio, ivSpike, be, catIn, bad, score };
+  });
+}
+function watchNote(w, r) {
+  const better = (r.ratio != null && r.ratio < w.ratio - 0.03) || (r.be != null && w.be != null && r.be < w.be - 0.03);
+  const worse = (r.ratio != null && r.ratio > w.ratio + 0.03) || (r.be != null && w.be != null && r.be > w.be + 0.03);
+  return `<small class="${better && !worse ? 'ok' : worse && !better ? 'bad' : ''}">Watching since ${dshort(w.date)}: IV/HV ${f(w.ratio, 2)}→${f(r.ratio, 2)}, breakeven ${f(w.be, 2)}→${f(r.be, 2)}, signals ${w.agree}→${r.agree}/3</small>`;
+}
+function render() {
+  if (!D) return;
+  const rows = build().filter(r => W[r.s] || (r.agree >= +P.minAgree && !(P.noSpike && (r.ivSpike || r.pxSpike)) && !(P.noIlliq && r.bad.length)))
+    .sort((a, b) => (b.agree - a.agree) || ((a.be ?? 9) - (b.be ?? 9)) || (b.score - a.score) || (b.dp / (b.dpAvg || 1) - a.dp / (a.dpAvg || 1)));
+  const tone = (x, dir) => x && x === dir ? 'ok' : '';
+  $('#cards').innerHTML = rows.map(r => { const o = r.o, sp = [r.ivSpike && 'IV spike', r.pxSpike && 'Price spike'].filter(Boolean);
+    return `<article class="card">
+<div class="top"><button class="star" data-w="${r.s}" aria-label="Watchlist">${W[r.s] ? '★' : '☆'}</button><h3 class="${r.dir > 0 ? 'up' : 'dn'}">${r.dir > 0 ? '▲' : '▼'} ${r.s}</h3>
+<span class="pips" title="${r.agree} of 3 signals">${[0, 1, 2].map(i => `<i class="${i < r.agree ? 'on' : ''}"></i>`).join('')}</span><span class="score">score ${r.score}</span></div>
+${sp.map(x => `<span class="badge">${x}</span>`).join('')}
+<div class="chips"><span class="chip ${tone(r.fb, r.dir)}">${r.fbTxt}</span>
+<span class="chip ${tone(r.trend, r.dir)}">${r.trend > 0 ? 'Above 20D high' : r.trend < 0 ? 'Below 20D low' : 'Inside range'} · ${f(r.volX)}× vol</span>
+<span class="chip ${r.deliv ? 'ok' : ''}">Delivery ${f(r.dqX)}× qty · ${f(r.dp, 0)}%</span></div>
+${o ? `<div class="opt"><b>${o.K} ${o.type}</b><span>${dshort(o.ex)}</span><span class="p">₹${f(o.p, 2)}</span>
+<small style="width:100%">₹${Math.round(o.cost).toLocaleString('en-IN')} per lot · ${o.td} trading days${r.catIn ? ' · covers event' : ''}</small></div>
+<div class="grid"><div><b class="${r.ratio == null ? '' : r.ratio < 1 ? 'ok' : r.ratio > 1.3 ? 'bad' : ''}">${f(r.ratio, 2)}</b><small>IV/HV<br>${pct(r.ivU)} vs ${pct(r.hv)}</small></div>
+<div><b class="${r.be <= 0.5 ? 'ok' : r.be > 0.8 ? 'bad' : ''}">${f(r.be, 2)}×</b><small>breakeven<br>${o.type === 'CE' ? '+' : '−'}${f(o.be * 100)}% vs ±${f(o.typ * 100)}%</small></div>
+<div><b class="${r.bad.length ? 'bad' : 'ok'}">${r.bad.length ? r.bad.join(', ') : 'Liquid'}</b><small>${Math.round(o.oiLots)} OI lots<br>${o.trades} trades</small></div></div>`
+ : '<div class="opt"><small>No option data for this stock.</small></div>'}
+<small class="foot">IV rank ${r.ivRank == null ? '–' : Math.round(r.ivRank * 100)}${r.hvRaw > r.hv + 1e-9 ? ` · raw HV20 ${pct(r.hvRaw)}` : ''}${r.rs != null ? ` · ${r.rs >= 0 ? '+' : ''}${f(r.rs * 100)}% vs Nifty (3d)` : ''}</small>
+${W[r.s] ? watchNote(W[r.s], r) : ''}${r.c ? `<small>Event ${dshort(r.c.date)}${r.c.what ? ': ' + esc(r.c.what) : ''}</small>` : ''}
+<div class="foot"><a href="https://www.nseindia.com/option-chain" target="_blank" rel="noopener">Check live chain on NSE ↗</a></div></article>`; }).join('')
+    || '<p class="empty">No stocks match. Loosen the filters, or the market had no clear setups today.</p>';
+}
+$('#cards').onclick = e => { const b = e.target.closest('[data-w]'); if (!b) return; const s = b.dataset.w;
+  if (W[s]) delete W[s]; else { const r = build().find(x => x.s === s); W[s] = { date: D.asOf, ratio: r.ratio, be: r.be, agree: r.agree }; } LS.set('watch', W); render(); };
+const bind = () => { $('#minAgree').value = P.minAgree; for (const k of ['noSpike', 'noIlliq', 'longExp']) $('#' + k).checked = P[k]; $('#minTrades').value = P.minTrades; $('#minOi').value = P.minOi; $('#cat').value = CAT;
+  $('#minAgree').onchange = e => { P.minAgree = +e.target.value; save(); };
+  for (const k of ['noSpike', 'noIlliq', 'longExp']) $('#' + k).onchange = e => { P[k] = e.target.checked; save(); };
+  for (const k of ['minTrades', 'minOi']) $('#' + k).onchange = e => { P[k] = +e.target.value || 0; save(); };
+  $('#cat').onchange = e => { CAT = e.target.value; LS.set('cat', CAT); render(); }; };
+const save = () => { LS.set('prefs', P); render(); };
+function header() {
+  const mk = D.market, days = (Date.now() - new Date(D.generated)) / 864e5;
+  $('#asof').textContent = `Data as of ${dshort(D.asOf)} · ${D.sessions} sessions${days > 4 ? ' · STALE, nightly job may have failed' : ''}`;
+  const bull = D.stocks.filter(s => s.dir > 0).length, bear = D.stocks.filter(s => s.dir < 0).length;
+  $('#market').innerHTML = mk ? `<b class="${mk.trend > 0 ? 'up' : mk.trend < 0 ? 'dn' : ''}">Nifty ${Math.round(mk.c).toLocaleString('en-IN')}</b> ${mk.trend > 0 ? 'above its 20-day high' : mk.trend < 0 ? 'below its 20-day low' : `inside its 20-day range, ${mk.above ? 'above' : 'below'} its 20-day average`}. 3-day ${mk.pc >= 0 ? '+' : ''}${f(mk.pc * 100)}%, index futures OI ${mk.oc >= 0 ? '+' : ''}${f(mk.oc * 100)}%. Stocks with a bias: ${bull} bullish, ${bear} bearish.${bull + bear && Math.max(bull, bear) / (bull + bear) > 0.8 ? ' <b>Most point one way, so many are likely riding the index.</b>' : ''}` : 'Nifty context unavailable.';
+  $('#btbody').innerHTML = D.backtest ? `<table><thead><tr><th>Signals</th><th>Hold</th><th>Cases</th><th>Avg move</th><th>Right way</th><th>≥3%</th></tr></thead><tbody>${D.backtest.map(b => `<tr><td>${b.agree}/3</td><td>${b.hold}d</td><td>${b.n}</td><td>${b.avg == null ? '–' : f(b.avg * 100, 2) + '%'}</td><td>${b.right == null ? '–' : Math.round(b.right * 100) + '%'}</td><td>${b.big == null ? '–' : Math.round(b.big * 100) + '%'}</td></tr>`).join('')}</tbody></table><small>Stock moves after each past signal in the bias direction, ${dshort(D.first)} to ${dshort(D.asOf)}. Not option P&amp;L; today's F&amp;O list only. Small samples mislead.</small>` : 'Needs at least 31 sessions.';
+}
+bind();
+fetch('results.json', { cache: 'no-store' }).then(r => r.json()).then(d => { D = d; header(); render(); }).catch(() => { $('#asof').textContent = 'No data yet. Run the “Nightly option screen” workflow once on GitHub.'; });
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+</script></body></html>
