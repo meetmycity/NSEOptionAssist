@@ -30,7 +30,7 @@ function impv(P, S, K, T, call) { let lo = 0.01, hi = 3; if (T <= 0 || P <= bs(S
   for (let i = 0; i < 50; i++) { const m = (lo + hi) / 2; bs(S, K, T, m, call) > P ? hi = m : lo = m; } return (lo + hi) / 2; }
 
 // ---- reduce raw files ----
-function reduceFO(rows) {
+function reduceFO(rows, band = 0.12) {
   const fut = {}, chain = {}, atm = {}; let date = '', idx = null;
   for (const r of rows) {
     if (r.FinInstrmTp === 'IDF' && r.TckrSymb === 'NIFTY') { (idx ||= { c: +r.UndrlygPric, oi: 0 }).oi += +r.OpnIntrst; continue; }
@@ -38,8 +38,8 @@ function reduceFO(rows) {
     date = r.TradDt; const s = r.TckrSymb;
     if (t === 'STF') { (fut[s] ||= { oi: 0, lot: +r.NewBrdLotQty }).oi += +r.OpnIntrst; continue; }
     const S = +r.UndrlygPric, K = +r.StrkPric, p = +r.ClsPric || +r.SttlmPric;
-    if (!p || Math.abs(K / S - 1) > 0.08) continue;
-    (chain[s] ||= []).push([r.XpryDt, K, r.OptnTp === 'CE' ? 1 : 0, p, +r.OpnIntrst, S, +r.TtlNbOfTxsExctd || 0]);
+    if (!p || Math.abs(K / S - 1) > band) continue;
+    (chain[s] ||= []).push([r.XpryDt, K, r.OptnTp === 'CE' ? 1 : 0, p, +r.OpnIntrst, S, +r.TtlNbOfTxsExctd || 0, +r.HghPric || p, +r.LwPric || p]);
   }
   for (const s in chain) {
     const exps = [...new Set(chain[s].map(o => o[0]))].sort();
@@ -82,6 +82,17 @@ function market(ds) {
   const c = ix[n - 1].c, prior = ix.slice(n - 21, n - 1).map(x => x.c);
   return { c, pc: c / ix[n - 4].c - 1, oc: ix[n - 1].oi / ix[n - 4].oi - 1, trend: c > Math.max(...prior) ? 1 : c < Math.min(...prior) ? -1 : 0, above: c > mean(prior) };
 }
+// Bull call / bear put debit spread: buy the ATM option, sell one typical move away (nearest listed strike)
+function pickSpread(rows, o, S, typ, isCall, lot, sg, td) {
+  const target = isCall ? S * (1 + typ) : S * (1 - typ), cand = rows.filter(x => isCall ? x[1] > o[1] : x[1] < o[1]);
+  if (!cand.length) return null;
+  const sh = cand.reduce((b, x) => Math.abs(x[1] - target) < Math.abs(b[1] - target) ? x : b), debit = o[3] - sh[3], maxP = Math.abs(sh[1] - o[1]) - debit;
+  if (debit <= 0 || maxP <= 0 || sh[3] <= 0) return null;
+  const T = td / 252, pAbove = B => 1 - ncdf((Math.log(B / S) + 0.5 * sg * sg * T) / (sg * Math.sqrt(T)));
+  const bePx = isCall ? o[1] + debit : o[1] - debit, be = isCall ? bePx / S - 1 : 1 - bePx / S;
+  return { Ks: sh[1], ps: sh[3], debit, cost: debit * lot, maxP, maxPL: maxP * lot, rr: maxP / debit, be, beRatio: be / typ,
+    pBE: isCall ? pAbove(bePx) : 1 - pAbove(bePx), pMax: isCall ? pAbove(sh[1]) : 1 - pAbove(sh[1]), saving: 1 - debit / o[3], tradesS: sh[6], oiS: sh[4] / lot };
+}
 function screen(ds) {
   const last = ds.at(-1), mk = market(ds), stocks = [];
   for (const s in last.fo.fut) {
@@ -97,9 +108,9 @@ function screen(ds) {
       const S = rows[0][5], o = rows.reduce((b, o) => Math.abs(o[1] - S) < Math.abs(b[1] - S) ? o : b);
       const oiv = impv(o[3], S, o[1], dte(last.date, ex) / 365, isCall);
       const hist = ser.slice(-6).map(d => { const q = d.fo.chain?.[s]?.find(x => x[0] === ex && x[1] === o[1] && x[2] === isCall); return q ? impv(q[3], q[5], q[1], dte(d.date, ex) / 365, isCall) : null; });
-      const prev = hist.slice(0, -1).filter(Boolean), td = Math.max(1, Math.round(dte(last.date, ex) * 5 / 7));
+      const prev = hist.slice(0, -1).filter(Boolean), td = Math.max(1, Math.round(dte(last.date, ex) * 5 / 7)), typ = hvRef * Math.sqrt(td / 252);
       opts.push({ ex, td, K: o[1], type: isCall ? 'CE' : 'PE', p: o[3], cost: o[3] * lot, iv: oiv, ivSpike: oiv && prev.length >= 3 ? oiv > mean(prev) * 1.15 : null,
-        be: isCall ? (o[1] + o[3]) / S - 1 : 1 - (o[1] - o[3]) / S, typ: hvRef * Math.sqrt(td / 252), trades: o[6], oiLots: o[4] / lot });
+        be: isCall ? (o[1] + o[3]) / S - 1 : 1 - (o[1] - o[3]) / S, typ, lot, spread: pickSpread(rows, o, S, typ, isCall, lot, hvRef, td), trades: o[6], oiLots: o[4] / lot });
     }
     stocks.push({ s, dir: st.dir, fbTxt: st.fbTxt, fb: st.fb, trend: st.trend, volX: st.volX, dqX: st.dqX, dp: st.t.dp, dpAvg: st.dpAvg, deliv: st.deliv, agree: st.agree,
       rs: mk ? st.pc - mk.pc : null, hv: hvRef, hvRaw: hv, atmIv: iv || null, atmSpike: !!iv && prevIv.length >= 3 && iv > mean(prevIv) * 1.15,
@@ -119,8 +130,89 @@ function backtest(ds) {
     return { agree: a, hold: h, n: v.length, avg: v.length ? mean(v) : null, right: v.length ? v.filter(x => x > 0).length / v.length : null, big: v.length ? v.filter(x => x >= 0.03).length / v.length : null }; }));
 }
 
-// ---- main ----
+// ---- option-level backtest (weekly job): buys the contract the screen would have suggested, with execution costs ----
+async function runBacktest() {
+  const N = +process.env.BT_SESSIONS || 250, COST = 0.015, MINT = 50, MINOI = 100, STOP = 0.65, TARGET = 1.6, HOLD = 10;
+  const hist = [], open = [], done = [];
+  async function* source() {
+    if (local) { for (const k of Object.keys(days).sort()) if (days[k].fo && days[k].cm) yield days[k]; return; }
+    const end = Date.now() + 5.5 * 3600e3, d = new Date(end); d.setUTCDate(d.getUTCDate() - Math.ceil(N * 7 / 5) - 12);
+    for (; d.getTime() <= end; d.setUTCDate(d.getUTCDate() + 1)) {
+      if ([0, 6].includes(d.getUTCDay())) continue;
+      const y = d.getUTCFullYear(), m = pad(d.getUTCMonth() + 1), dd = pad(d.getUTCDate());
+      const fo = await get(`https://nsearchives.nseindia.com/content/fo/BhavCopy_NSE_FO_0_0_0_${y}${m}${dd}_F_0000.csv.zip`);
+      const cm = fo && await get(`https://nsearchives.nseindia.com/products/content/sec_bhavdata_full_${dd}${m}${y}.csv`);
+      if (!fo || !cm) continue;
+      const a = reduceFO(parseCSV(unzip(fo))), b = reduceCM(parseCSV(cm.toString('utf8')));
+      for (const k in b.cm) if (!a.fo.fut[k]) delete b.cm[k];          // keep F&O stocks only
+      yield { date: a.date, fo: a.fo, cm: b.cm };
+      await new Promise(z => setTimeout(z, 250));
+    }
+  }
+  const mark = (c, tr) => c.reduce((a, x, j) => a + tr.legs[j].w * x, 0), gross = c => c.reduce((a, x) => a + Math.abs(x), 0);
+  function finish(tr) {
+    const eEff = mark(tr.ec, tr) + COST * gross(tr.ec); if (eEff <= 0) return;
+    const ret = c => Math.max(0, mark(c, tr) - COST * gross(c)) / eEff - 1, at = k => tr.path[k].c;   // a worthless position costs no exit fee
+    const mS = tr.ec.reduce((a, _, j) => a + (tr.legs[j].w > 0 ? tr.eh[j] : -tr.el[j]), 0), eS = mS + COST * gross(tr.ec);
+    let rs = null; const lo0 = STOP * tr.mark0, hi0 = TARGET * tr.mark0;
+    for (const p of tr.path) { const lo = tr.legs.length === 1 ? p.l[0] : mark(p.c, tr), hi = tr.legs.length === 1 ? p.h[0] : mark(p.c, tr);
+      if (lo <= lo0) { rs = (lo0 * (1 - COST)) / eEff - 1; break; } if (hi >= hi0) { rs = (hi0 * (1 - COST)) / eEff - 1; break; } }
+    const r10 = ret(at(HOLD - 1));
+    done.push({ kind: tr.kind, variant: tr.variant, agree: tr.agree, ratio: tr.ratio, beR: tr.beR, r5: ret(at(4)), r10, rs: rs ?? r10, rS: Math.max(0, mark(at(HOLD - 1), tr) - COST * gross(at(HOLD - 1))) / eS - 1 });
+  }
+  function advance(px) {
+    for (let i = open.length - 1; i >= 0; i--) {
+      const tr = open[i], rows = tr.legs.map(l => px.get(l.key));
+      if (!tr.on) {                                                // entry session: next close after the signal
+        if (rows.some(r => !r || r[6] < MINT)) { open.splice(i, 1); continue; }
+        Object.assign(tr, { on: true, ec: rows.map(r => r[3]), eh: rows.map(r => r[7]), el: rows.map(r => r[8]), path: [] }); tr.mark0 = mark(tr.ec, tr); continue;
+      }
+      const prev = tr.path.at(-1)?.c || tr.ec, c = rows.map((r, j) => r ? r[3] : prev[j]);
+      tr.path.push({ c, h: rows.map((r, j) => r ? r[7] : c[j]), l: rows.map((r, j) => r ? r[8] : c[j]) });
+      if (tr.path.length === HOLD) { finish(tr); open.splice(i, 1); }
+    }
+  }
+  for await (const day of source()) {
+    hist.push(day); if (hist.length > 7) hist[hist.length - 8].fo.chain = {};
+    const px = new Map(); for (const s in day.fo.chain) for (const r of day.fo.chain[s]) px.set(`${s}|${r[0]}|${r[1]}|${r[2]}`, r);
+    advance(px);
+    if (hist.length < 26) continue;
+    for (const st of screen(hist.slice(-80)).stocks) {
+      if (!st.dir || !st.agree || st.pxSpike) continue;
+      for (const [variant, minD] of [['short', 15], ['long', 35]]) {
+        const o = st.opts.find(o => dte(day.date, o.ex) >= minD) || st.opts.at(-1);
+        if (!o || o.trades < MINT || o.oiLots < MINOI || (o.ivSpike ?? st.atmSpike)) continue;
+        const ic = st.dir > 0 ? 1 : 0, key = (K) => `${st.s}|${o.ex}|${K}|${ic}`, ivU = o.iv || st.atmIv;
+        const base = { variant, agree: st.agree, ratio: ivU ? ivU / st.hv : null, beR: o.be / o.typ };
+        open.push({ ...base, kind: 'single', legs: [{ key: key(o.K), w: 1 }] });
+        if (o.spread && o.spread.tradesS >= MINT && o.spread.oiS >= MINOI) open.push({ ...base, kind: 'spread', legs: [{ key: key(o.K), w: 1 }, { key: key(o.spread.Ks), w: -1 }] });
+      }
+    }
+  }
+  const stats = a => { if (!a.length) return null; const srt = [...a].sort((x, y) => x - y), w = a.filter(x => x > 0), l = a.filter(x => x <= 0);
+    return { avg: mean(a), med: srt[srt.length >> 1], win: w.length / a.length, wl: w.length && l.length ? mean(w) / Math.abs(mean(l)) : null, big: a.filter(x => x < -0.5).length / a.length, worst: srt[0] }; };
+  const grp = (section, name, pred) => { const t = done.filter(pred); return { section, name, n: t.length, h5: stats(t.map(x => x.r5)), h10: stats(t.map(x => x.r10)), st: stats(t.map(x => x.rs)), stress: stats(t.map(x => x.rS)) }; };
+  const groups = [], V = { short: 'expiry 15d+', long: 'expiry 25 trading days+' }, A = [['3/3', x => x.agree === 3], ['2/3 or better', x => x.agree >= 2], ['any signal', x => x.agree >= 1]];
+  for (const kind of ['single', 'spread']) for (const v of ['short', 'long']) for (const [an, ap] of A)
+    groups.push(grp('Signal strength', `${kind === 'single' ? 'Single option' : 'Debit spread'} · ${V[v]} · ${an}`, x => x.kind === kind && x.variant === v && ap(x)));
+  for (const v of ['short', 'long']) {
+    for (const [nm, f] of [['IV/HV under 1.0', r => r < 1], ['IV/HV 1.0 to 1.2', r => r >= 1 && r < 1.2], ['IV/HV over 1.2', r => r >= 1.2]])
+      groups.push(grp('Option cheapness (single, 2/3+)', `${nm} · ${V[v]}`, x => x.kind === 'single' && x.variant === v && x.agree >= 2 && x.ratio != null && f(x.ratio)));
+    for (const [nm, f] of [['Breakeven ≤0.5× typical', r => r <= 0.5], ['Breakeven 0.5 to 0.8×', r => r > 0.5 && r <= 0.8], ['Breakeven over 0.8×', r => r > 0.8]])
+      groups.push(grp('Breakeven vs typical move (single, 2/3+)', `${nm} · ${V[v]}`, x => x.kind === 'single' && x.variant === v && x.agree >= 2 && f(x.beR)));
+  }
+  if (!done.length) { console.error('No completed trades. Not enough sessions, or the downloads failed.'); process.exit(1); }
+  fs.mkdirSync('docs', { recursive: true });
+  fs.writeFileSync('docs/backtest.json', JSON.stringify({ generated: new Date().toISOString(), sessions: hist.length, first: hist[0].date, last: hist.at(-1).date, trades: done.length,
+    assumptions: { cost: COST, stop: STOP, target: TARGET, minTrades: MINT, minOi: MINOI }, groups }, (k, v) => typeof v === 'number' ? Math.round(v * 1e4) / 1e4 : v));
+  console.log(`backtest: ${done.length} completed trades over ${hist.length} sessions -> docs/backtest.json`);
+}
 const localIdx = process.argv.indexOf('--local'), local = localIdx > 0;
+if (process.argv.includes('--backtest')) {
+  if (local) { const dir = process.argv[localIdx + 1]; for (const f of fs.readdirSync(dir)) { try { const b = fs.readFileSync(path.join(dir, f)); ingest(f.toLowerCase().endsWith('.zip') ? unzip(b) : b.toString('utf8')); } catch {} } }
+  await runBacktest(); process.exit(0);
+}
+// ---- main ----
 const inbox = local ? process.argv[localIdx + 1] : 'inbox';
 let nIn = 0;
 if (fs.existsSync(inbox)) for (const f of fs.readdirSync(inbox)) { if (f.startsWith('.')) continue;
