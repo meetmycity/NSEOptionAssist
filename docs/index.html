@@ -78,7 +78,7 @@ function render() {
   const tone = (x, dir) => x && x === dir ? 'ok' : '';
   $('#cards').innerHTML = rows.map(r => { const o = r.o, sp = [r.ivSpike && 'IV spike', r.pxSpike && 'Price spike'].filter(Boolean);
     return `<article class="card">
-<div class="top"><button class="star" data-w="${r.s}" aria-label="Watchlist">${W[r.s] ? '★' : '☆'}</button><h3 class="${r.dir > 0 ? 'up' : 'dn'}">${r.dir > 0 ? '▲' : '▼'} ${r.s}</h3>
+<div class="top"><button class="star" data-w="${r.s}" aria-label="Watchlist">${W[r.s] ? '★' : '☆'}</button><h3 class="${r.dir > 0 ? 'up' : r.dir < 0 ? 'dn' : ''}">${r.dir > 0 ? '▲' : r.dir < 0 ? '▼' : '–'} ${r.s}</h3>
 <span class="pips" title="${r.agree} of 3 signals">${[0, 1, 2].map(i => `<i class="${i < r.agree ? 'on' : ''}"></i>`).join('')}</span><span class="score">score ${r.score}</span></div>
 ${sp.map(x => `<span class="badge">${x}</span>`).join('')}
 <div class="chips"><span class="chip ${tone(r.fb, r.dir)}">${r.fbTxt}</span>
@@ -89,7 +89,7 @@ ${o ? `<div class="opt"><b>${o.K} ${o.type}</b><span>${dshort(o.ex)}</span><span
 <div class="grid"><div><b class="${r.ratio == null ? '' : r.ratio < 1 ? 'ok' : r.ratio > 1.3 ? 'bad' : ''}">${f(r.ratio, 2)}</b><small>IV/HV<br>${pct(r.ivU)} vs ${pct(r.hv)}</small></div>
 <div><b class="${r.be <= 0.5 ? 'ok' : r.be > 0.8 ? 'bad' : ''}">${f(r.be, 2)}×</b><small>breakeven<br>${o.type === 'CE' ? '+' : '−'}${f(o.be * 100)}% vs ±${f(o.typ * 100)}%</small></div>
 <div><b class="${r.bad.length ? 'bad' : 'ok'}">${r.bad.length ? r.bad.join(', ') : 'Liquid'}</b><small>${Math.round(o.oiLots)} OI lots<br>${o.trades} trades</small></div></div>`
- : '<div class="opt"><small>No option data for this stock.</small></div>'}
+ : `<div class="opt"><small>${r.dir ? 'No option data for this stock.' : 'No bias today, so no option is suggested.'}</small></div>`}
 <small class="foot">IV rank ${r.ivRank == null ? '–' : Math.round(r.ivRank * 100)}${r.hvRaw > r.hv + 1e-9 ? ` · raw HV20 ${pct(r.hvRaw)}` : ''}${r.rs != null ? ` · ${r.rs >= 0 ? '+' : ''}${f(r.rs * 100)}% vs Nifty (3d)` : ''}</small>
 ${W[r.s] ? watchNote(W[r.s], r) : ''}${r.c ? `<small>Event ${dshort(r.c.date)}${r.c.what ? ': ' + esc(r.c.what) : ''}</small>` : ''}
 <div class="foot"><a href="https://www.nseindia.com/option-chain" target="_blank" rel="noopener">Check live chain on NSE ↗</a></div></article>`; }).join('')
