@@ -86,13 +86,13 @@ function screen(ds) {
   const last = ds.at(-1), mk = market(ds), stocks = [];
   for (const s in last.fo.fut) {
     const ser = ds.filter(d => d.cm[s] && d.fo.fut[s]), n = ser.length; if (n < 21 || !last.cm[s]) continue;
-    const cm = ser.map(d => d.cm[s]), st = stepOne(cm, ser.map(d => d.fo.fut[s].oi)); if (!st.dir) continue;
+    const cm = ser.map(d => d.cm[s]), st = stepOne(cm, ser.map(d => d.fo.fut[s].oi));   // stocks with no bias are kept too, so starred names never disappear
     const hv = annVol(logRets(cm.slice(n - 21)));
     const hvClean = n >= 24 ? annVol(logRets(cm.slice(n - 24, n - 3)).sort((a, b) => Math.abs(a) - Math.abs(b)).slice(0, -1)) : null;
     const hvRef = hvClean ? Math.min(hv, hvClean) : hv;
     const ivs = ser.map(d => d.fo.atm[s]).filter(Boolean), iv = last.fo.atm[s], prevIv = ivs.slice(-6, -1);
     const isCall = st.dir > 0 ? 1 : 0, lot = last.fo.fut[s].lot, ch = last.fo.chain[s] || [], opts = [];
-    for (const ex of [...new Set(ch.map(o => o[0]))].sort().filter(e => dte(last.date, e) >= 7)) {
+    for (const ex of !st.dir ? [] : [...new Set(ch.map(o => o[0]))].sort().filter(e => dte(last.date, e) >= 7)) {
       const rows = ch.filter(o => o[0] === ex && o[2] === isCall); if (!rows.length) continue;
       const S = rows[0][5], o = rows.reduce((b, o) => Math.abs(o[1] - S) < Math.abs(b[1] - S) ? o : b);
       const oiv = impv(o[3], S, o[1], dte(last.date, ex) / 365, isCall);
@@ -150,4 +150,4 @@ const ds = dates.map(k => days[k]), { mk, stocks } = screen(ds);
 fs.mkdirSync('docs', { recursive: true });
 fs.writeFileSync(OUT, JSON.stringify({ asOf: ds.at(-1).date, generated: new Date().toISOString(), sessions: ds.length, first: ds[0].date, market: mk, stocks, backtest: backtest(ds) },
   (k, v) => typeof v === 'number' ? Math.round(v * 1e5) / 1e5 : v));
-console.log(`wrote ${OUT}: ${stocks.length} stocks with a bias, as of ${ds.at(-1).date}`);
+console.log(`wrote ${OUT}: ${stocks.length} stocks (${stocks.filter(x => x.dir).length} with a bias), as of ${ds.at(-1).date}`);
