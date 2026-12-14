@@ -38,7 +38,7 @@ nav button{flex:1;padding:10px 4px 9px;border:0;background:none;color:var(--mute
 <section id="t-screen"><div class="note" id="market"></div>
  <div class="seg" id="mode"><button data-m="single">Single option</button><button data-m="spread">Debit spread</button></div><main id="cards"></main></section>
 <section id="t-watch" hidden><div id="wcards"></div></section>
-<section id="t-bt" hidden><div class="box" id="btintro">Loading…</div><div class="chipbar" style="margin:0 12px" id="hchips"></div><div id="btbody"></div>
+<section id="t-bt" hidden><div class="seg" id="bview"></div><div class="box" id="btintro">Loading…</div><div class="chipbar" style="margin:0 12px" id="hchips"></div><div id="btbody"></div>
  <details><summary>Stock moves only (quick check)</summary><div id="quick"></div></details></section>
 <section id="t-set" hidden>
  <div class="box"><h2>Filters</h2>
@@ -46,6 +46,8 @@ nav button{flex:1;padding:10px 4px 9px;border:0;background:none;color:var(--mute
   <label>Hide IV or price spikes <input type="checkbox" id="noSpike"></label>
   <label>Hide illiquid options <input type="checkbox" id="noIlliq"></label>
   <label>Expiry 25+ trading days out <input type="checkbox" id="longExp"></label>
+  <label>Only trade with Nifty's trend <input type="checkbox" id="regime"></label>
+  <label>Require 20-day strength vs Nifty <input type="checkbox" id="rsOnly"></label>
   <label>Min trades in contract <input type="number" id="minTrades" min="0"></label>
   <label>Min open interest (lots) <input type="number" id="minOi" min="0"></label></div>
  <div class="box"><h2>Known catalysts</h2><small style="margin-bottom:6px">One per line: SYMBOL,YYYY-MM-DD,note. The suggested expiry will cover the event.</small><textarea id="cat" placeholder="INFY,2027-01-15,Q3 results"></textarea></div>
@@ -57,7 +59,7 @@ const sp = x => x == null ? '–' : (x >= 0 ? '+' : '') + (x * 100).toFixed(0) +
 const esc = s => String(s || '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const LS = { get: (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } }, set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} } };
 const dte = (a, b) => (new Date(b) - new Date(a)) / 864e5, dshort = iso => new Date(iso + 'T00:00:00Z').toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' });
-let D = null, BT, H = 'h10', P = { minAgree: 2, noSpike: true, noIlliq: true, longExp: false, minTrades: 50, minOi: 100, mode: 'single', tab: 'screen', ...LS.get('prefs', {}) }, W = LS.get('watch', {}), CAT = LS.get('cat', '');
+let D = null, BT, H = 'h10', P = { minAgree: 2, noSpike: true, noIlliq: true, longExp: false, regime: false, rsOnly: false, minTrades: 50, minOi: 100, mode: 'single', tab: 'screen', ...LS.get('prefs', {}) }, W = LS.get('watch', {}), CAT = LS.get('cat', '');
 
 function parseCat(txt, from) { const m = {};
   for (const l of txt.split('\n')) { const [s, d, ...w] = l.split(',').map(x => x.trim()); if (!s || !/^\d{4}-\d\d-\d\d$/.test(d || '') || d < from) continue;
@@ -71,8 +73,9 @@ function build() {
     const use = spreadMode ? s2 : o, be = o ? (spreadMode ? s2?.beRatio ?? null : o.be / o.typ) : null, catIn = !!(c && o && c.date <= o.ex), bad = [];
     const tr = o ? Math.min(o.trades, spreadMode && s2 ? s2.tradesS : 1e9) : 0, oi = o ? Math.min(o.oiLots, spreadMode && s2 ? s2.oiS : 1e9) : 0;
     if (o && tr < P.minTrades) bad.push('few trades'); if (o && oi < P.minOi) bad.push('low OI'); if (spreadMode && o && !s2) bad.push('no spread');
+    const mk = D.market, al = mk && st.dir ? (st.dir > 0 ? mk.above : !mk.above) : null, rsOk = st.rs20 != null && st.dir ? st.dir * st.rs20 > 0 : null;
     const score = st.agree * 2 + (ratio == null ? 0 : ratio < 1 ? 2 : ratio < 1.2 ? 1 : 0) + (catIn ? 1 : 0) - (ivSpike ? 2 : 0) - (st.pxSpike ? 1 : 0);
-    return { ...st, o, s2, c, ivU, ratio, ivSpike, be, catIn, bad, score, tr, oi };
+    return { ...st, o, s2, c, ivU, ratio, ivSpike, be, catIn, bad, score, tr, oi, al, rsOk };
   });
 }
 const order = (a, b) => (b.agree - a.agree) || ((a.be ?? 9) - (b.be ?? 9)) || (b.score - a.score) || (b.dp / (b.dpAvg || 1) - a.dp / (a.dpAvg || 1));
@@ -102,7 +105,8 @@ function card(r) {
 ${sps.map(x => `<span class="badge">${x}</span>`).join('')}
 <div class="chips"><span class="chip ${tone(r.fb, r.dir)}">${r.fbTxt}</span>
 <span class="chip ${tone(r.trend, r.dir)}">${r.trend > 0 ? 'Above 20D high' : r.trend < 0 ? 'Below 20D low' : 'Inside range'} · ${f(r.volX)}× vol</span>
-<span class="chip ${r.deliv ? 'ok' : ''}">Delivery ${f(r.dqX)}× qty · ${f(r.dp, 0)}%</span></div>${block}
+<span class="chip ${r.deliv ? 'ok' : ''}">Delivery ${f(r.dqX)}× qty · ${f(r.dp, 0)}%</span>
+${r.al == null ? '' : `<span class="chip ${r.al ? 'ok' : ''}">${r.al ? 'With' : 'Against'} Nifty trend</span>`}${r.rs20 == null || !r.dir ? '' : `<span class="chip ${r.rsOk ? 'ok' : ''}">${sp(r.rs20)} vs Nifty (20d)</span>`}</div>${block}
 <small class="foot">${spreadMode && o ? `IV/HV ${f(r.ratio, 2)} · ` : ''}${spreadMode && o ? `<span class="${r.bad.length ? 'bad' : 'ok'}">${r.bad.length ? r.bad.join(', ') : 'Liquid'}</span> (${Math.round(r.oi)} OI lots, ${r.tr} trades, weakest leg) · ` : ''}IV rank ${r.ivRank == null ? '–' : Math.round(r.ivRank * 100)}${r.hvRaw > r.hv + 1e-9 ? ` · raw HV20 ${pct(r.hvRaw)}` : ''}${r.rs != null ? ` · ${r.rs >= 0 ? '+' : ''}${f(r.rs * 100)}% vs Nifty (3d)` : ''}</small>
 ${W[r.s] ? watchNote(W[r.s], r) : ''}${r.c ? `<small>Event ${dshort(r.c.date)}${r.c.what ? ': ' + esc(r.c.what) : ''}</small>` : ''}
 <div class="foot"><a href="https://www.nseindia.com/option-chain" target="_blank" rel="noopener">Check live chain on NSE ↗</a></div></article>`;
@@ -110,7 +114,7 @@ ${W[r.s] ? watchNote(W[r.s], r) : ''}${r.c ? `<small>Event ${dshort(r.c.date)}${
 function render() {
   if (!D) return;
   const all = build();
-  $('#cards').innerHTML = all.filter(r => r.agree >= +P.minAgree && !(P.noSpike && (r.ivSpike || r.pxSpike)) && !(P.noIlliq && r.bad.length)).sort(order).map(card).join('')
+  $('#cards').innerHTML = all.filter(r => r.agree >= +P.minAgree && !(P.noSpike && (r.ivSpike || r.pxSpike)) && !(P.noIlliq && r.bad.length) && !(P.regime && r.al === false) && !(P.rsOnly && r.rsOk === false)).sort(order).map(card).join('')
     || '<p class="empty">No stocks match. Loosen the filters in Settings, or the market had no clear setups today.</p>';
   $('#wcards').innerHTML = all.filter(r => W[r.s]).sort(order).map(card).join('') || '<p class="empty">Star a stock (☆) on the Screen tab to track it here, including after its signals fade.</p>';
   for (const b of document.querySelectorAll('#mode button')) b.classList.toggle('on', b.dataset.m === P.mode);
@@ -122,9 +126,9 @@ const save = () => { LS.set('prefs', P); render(); };
 function tab(t) { P.tab = t; LS.set('prefs', P); for (const k of ['screen', 'watch', 'bt', 'set']) $('#t-' + k).hidden = k !== t;
   for (const b of document.querySelectorAll('#nav button')) b.classList.toggle('on', b.dataset.t === t); window.scrollTo(0, 0); if (t === 'bt') loadBT(); }
 $('#nav').onclick = e => { const b = e.target.closest('[data-t]'); if (b) tab(b.dataset.t); };
-const bind = () => { $('#minAgree').value = P.minAgree; for (const k of ['noSpike', 'noIlliq', 'longExp']) $('#' + k).checked = P[k]; $('#minTrades').value = P.minTrades; $('#minOi').value = P.minOi; $('#cat').value = CAT;
+const bind = () => { $('#minAgree').value = P.minAgree; for (const k of ['noSpike', 'noIlliq', 'longExp', 'regime', 'rsOnly']) $('#' + k).checked = P[k]; $('#minTrades').value = P.minTrades; $('#minOi').value = P.minOi; $('#cat').value = CAT;
   $('#minAgree').onchange = e => { P.minAgree = +e.target.value; save(); };
-  for (const k of ['noSpike', 'noIlliq', 'longExp']) $('#' + k).onchange = e => { P[k] = e.target.checked; save(); };
+  for (const k of ['noSpike', 'noIlliq', 'longExp', 'regime', 'rsOnly']) $('#' + k).onchange = e => { P[k] = e.target.checked; save(); };
   for (const k of ['minTrades', 'minOi']) $('#' + k).onchange = e => { P[k] = +e.target.value || 0; save(); };
   $('#cat').onchange = e => { CAT = e.target.value; LS.set('cat', CAT); render(); }; };
 function header() {
@@ -133,17 +137,28 @@ function header() {
   $('#market').innerHTML = mk ? `<b class="${mk.trend > 0 ? 'up' : mk.trend < 0 ? 'dn' : ''}">Nifty ${Math.round(mk.c).toLocaleString('en-IN')}</b> ${mk.trend > 0 ? 'above its 20-day high' : mk.trend < 0 ? 'below its 20-day low' : `inside its 20-day range, ${mk.above ? 'above' : 'below'} its 20-day average`}. 3-day ${mk.pc >= 0 ? '+' : ''}${f(mk.pc * 100)}%, index futures OI ${mk.oc >= 0 ? '+' : ''}${f(mk.oc * 100)}%. Stocks with a bias: ${bull} bullish, ${bear} bearish.${bull + bear && Math.max(bull, bear) / (bull + bear) > 0.8 ? ' <b>Most point one way, so many are likely riding the index.</b>' : ''}` : 'Nifty context unavailable.';
   $('#quick').innerHTML = D.backtest ? `<table><thead><tr><th>Signals</th><th>Hold</th><th>Cases</th><th>Avg move</th><th>Right way</th><th>≥3%</th></tr></thead><tbody>${D.backtest.map(b => `<tr><td>${b.agree}/3</td><td>${b.hold}d</td><td>${b.n}</td><td>${b.avg == null ? '–' : f(b.avg * 100, 2) + '%'}</td><td>${b.right == null ? '–' : Math.round(b.right * 100) + '%'}</td><td>${b.big == null ? '–' : Math.round(b.big * 100) + '%'}</td></tr>`).join('')}</tbody></table><small>Stock moves after each past signal, ${dshort(D.first)} to ${dshort(D.asOf)}. Not option profit.</small>` : 'Needs at least 31 sessions.';
 }
-async function loadBT() { if (BT === undefined) { try { BT = await (await fetch('backtest.json', { cache: 'no-store' })).json(); } catch { BT = null; } } renderBT(); }
+let BTV = 'bt', SC;
+async function loadBT() {
+  if (BT === undefined) { try { BT = await (await fetch('backtest.json', { cache: 'no-store' })).json(); } catch { BT = null; } }
+  if (SC === undefined) { try { SC = await (await fetch('scorecard.json', { cache: 'no-store' })).json(); } catch { SC = null; } }
+  renderBT();
+}
 function renderBT() {
-  if (!BT) { $('#btintro').innerHTML = 'No option backtest yet. In GitHub open <b>Actions → Weekly option backtest → Run workflow</b>. It takes a while the first time, then runs every Sunday.'; $('#hchips').innerHTML = ''; $('#btbody').innerHTML = ''; return; }
-  const a = BT.assumptions, HL = { h5: 'Hold 5 sessions', h10: 'Hold 10 sessions', st: '10 sessions, stop −35% / target +60%', stress: 'Hold 10, entry at the day’s high' };
-  $('#btintro').innerHTML = `<b>Option-level backtest</b><br>${BT.trades} trades, ${BT.sessions} sessions (${dshort(BT.first)} to ${dshort(BT.last)}). Each signal buys the contract the screen would have suggested at the next close, after hiding spikes and illiquid contracts. Costs: ${a.cost * 100}% of premium each way per leg. Closing prices are not fills, so results are optimistic. Signals on consecutive days overlap, and today’s F&amp;O list only.`;
+  $('#bview').innerHTML = `<button data-v="bt" class="${BTV === 'bt' ? 'on' : ''}">Backtest</button><button data-v="live" class="${BTV === 'live' ? 'on' : ''}">Live scorecard</button>`;
+  const obj = BTV === 'bt' ? BT : SC, HL = { h5: 'Hold 5 sessions', h10: 'Hold 10 sessions', st: '10 sessions, stop −35% / target +60%', stress: 'Hold 10, entry at the day’s high' };
+  if (!obj) { $('#btintro').innerHTML = BTV === 'bt' ? 'No option backtest yet. In GitHub open <b>Actions → Weekly option backtest → Run workflow</b>. It takes a while the first time, then runs every Sunday.'
+    : 'No scorecard yet. It starts after the next nightly run.'; $('#hchips').innerHTML = ''; $('#btbody').innerHTML = ''; return; }
+  const a = obj.assumptions, cost = `Costs: ${a.cost * 100}% of premium each way per leg. Closing prices are not fills, so results are optimistic.`;
+  $('#btintro').innerHTML = BTV === 'bt'
+    ? `<b>Option backtest</b><br>${obj.trades} trades, ${obj.sessions} sessions (${dshort(obj.first)} to ${dshort(obj.last)}). Each signal buys the contract the screen would have suggested at the next close, after hiding spikes and illiquid contracts. ${cost} Signals on consecutive days overlap, and it uses today’s F&amp;O list only.`
+    : `<b>Live scorecard</b><br>Tracking since ${dshort(obj.since)}, updated ${dshort(obj.updated)}: ${obj.open} open, ${obj.completed} finished. Every night the job logs what the screen suggests (single options and debit spreads, 2/3 signals or better, spikes and illiquid contracts excluded) <b>before</b> the outcome is known, then follows each for 10 sessions. This is the one test that hindsight can’t flatter. ${cost}${obj.completed ? '' : ' Nothing has finished its 10 sessions yet; the first results appear about two weeks after tracking starts.'}`;
   $('#hchips').innerHTML = Object.entries(HL).map(([k, v]) => `<button data-h="${k}" class="${k === H ? 'on' : ''}">${v}</button>`).join('');
   let last = '', html = '';
-  for (const g of BT.groups) { if (g.section !== last) { html += `<div class="sec">${g.section}</div>`; last = g.section; } const s = g[H];
-    html += `<div class="g"><b>${g.name}</b>${s ? `${g.n} trades · avg <span class="${s.avg > 0 ? 'ok' : 'bad'}">${sp(s.avg)}</span> · median ${sp(s.med)} · win ${Math.round(s.win * 100)}%${s.wl ? ` · avg win / avg loss ${f(s.wl, 1)}` : ''}<br>lose over half: ${Math.round(s.big * 100)}% · worst ${sp(s.worst)}${g.n < 30 ? ' · <span class="bad">small sample</span>' : ''}` : '<small>No trades</small>'}</div>`; }
+  for (const g of obj.groups) { if (BTV === 'live' && (!g.n || g.name.includes('any signal'))) continue; if (g.section !== last) { html += `<div class="sec">${g.section}</div>`; last = g.section; } const s = g[H];
+    html += `<div class="g"><b>${g.name}</b>${s ? `${g.n} trade${g.n === 1 ? '' : 's'} · avg <span class="${s.avg > 0 ? 'ok' : 'bad'}">${sp(s.avg)}</span> · median ${sp(s.med)} · win ${Math.round(s.win * 100)}%${s.wl ? ` · avg win / avg loss ${f(s.wl, 1)}` : ''}<br>lose over half: ${Math.round(s.big * 100)}% · worst ${sp(s.worst)}${g.n < 30 ? ' · <span class="bad">small sample</span>' : ''}` : '<small>No trades</small>'}</div>`; }
   $('#btbody').innerHTML = html;
 }
+$('#bview').onclick = e => { const b = e.target.closest('[data-v]'); if (b) { BTV = b.dataset.v; renderBT(); } };
 $('#hchips').onclick = e => { const b = e.target.closest('[data-h]'); if (b) { H = b.dataset.h; renderBT(); } };
 bind(); tab(P.tab);
 fetch('results.json', { cache: 'no-store' }).then(r => r.json()).then(d => { D = d; header(); render(); }).catch(() => { $('#asof').textContent = 'No data yet. Run the “Nightly option screen” workflow once on GitHub.'; });
