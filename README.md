@@ -13,6 +13,12 @@ A GitHub Action downloads NSE bhavcopies every weekday evening (20:00 IST), runs
 
 Your watchlist, filters and catalysts are saved in your phone's browser only.
 
+## Live scorecard (nightly)
+Every night the job logs what the screen suggests (single options and debit spreads, 2/3 signals or better) before the outcome is known, then follows each for 10 sessions. Results appear on the Backtest tab under "Live scorecard", about two weeks after the first night. The job saves its log in `log/scorecard-state.json` in the repo, so don't delete that file.
+
+## Option backtest (weekly)
+**Actions → Weekly option backtest → Run workflow** runs once now and then every Sunday. It downloads about 250 sessions, simulates buying the suggested single options and debit spreads with execution costs, and saves `docs/backtest.json` to the repo. The Backtest tab reads it after the next nightly run. The first run takes a long time.
+
 ## If NSE blocks the download from GitHub
 The run fails with a message about the inbox. Download the two files per day yourself (F&O UDiFF zip and `sec_bhavdata_full` csv, 21+ sessions), upload them to the `inbox/` folder in the repo, and run the workflow again. They are read from there.
 
