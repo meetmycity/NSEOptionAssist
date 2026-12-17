@@ -1,7 +1,8 @@
 name: Nightly option screen
 on:
   schedule:
-    - cron: '30 14 * * 1-5'   # 20:00 IST, after NSE publishes the day's bhavcopies
+    - cron: '30 14 * * 1-5'   # 8:00 pm IST (the schedule is in UTC, which is 5h30 behind IST)
+    - cron: '30 16 * * 1-5'   # 10:00 pm IST, a second try in case NSE publishes late
   workflow_dispatch:
 permissions:
   contents: write
