@@ -110,7 +110,7 @@ function screen(ds) {
       const hist = ser.slice(-6).map(d => { const q = d.fo.chain?.[s]?.find(x => x[0] === ex && x[1] === o[1] && x[2] === isCall); return q ? impv(q[3], q[5], q[1], dte(d.date, ex) / 365, isCall) : null; });
       const prev = hist.slice(0, -1).filter(Boolean), td = Math.max(1, Math.round(dte(last.date, ex) * 5 / 7)), typ = hvRef * Math.sqrt(td / 252);
       opts.push({ ex, td, K: o[1], type: isCall ? 'CE' : 'PE', p: o[3], cost: o[3] * lot, iv: oiv, ivSpike: oiv && prev.length >= 3 ? oiv > mean(prev) * 1.15 : null,
-        be: isCall ? (o[1] + o[3]) / S - 1 : 1 - (o[1] - o[3]) / S, typ, lot, spread: pickSpread(rows, o, S, typ, isCall, lot, hvRef, td), trades: o[6], oiLots: o[4] / lot });
+        be: isCall ? (o[1] + o[3]) / S - 1 : 1 - (o[1] - o[3]) / S, typ, lot, stale: !!(oiv && iv && oiv < 0.6 * iv), spread: pickSpread(rows, o, S, typ, isCall, lot, hvRef, td), trades: o[6], oiLots: o[4] / lot });
     }
     stocks.push({ s, dir: st.dir, fbTxt: st.fbTxt, fb: st.fb, trend: st.trend, volX: st.volX, dqX: st.dqX, dp: st.t.dp, dpAvg: st.dpAvg, deliv: st.deliv, agree: st.agree,
       rs: mk ? st.pc - mk.pc : null, rs20: mk && n >= 21 ? (cm[n - 1].c / cm[n - 21].c - 1) - mk.pc20 : null, hv: hvRef, hvRaw: hv, atmIv: iv || null, atmSpike: !!iv && prevIv.length >= 3 && iv > mean(prevIv) * 1.15,
@@ -166,7 +166,7 @@ function engine(state = { open: [], done: [] }) {
       const al = scr.mk ? (st.dir > 0 ? scr.mk.above : !scr.mk.above) : null, rsk = st.rs20 != null ? st.dir * st.rs20 > 0 : null;
       for (const [variant, minD] of [['short', 15], ['long', 35]]) {
         const o = st.opts.find(o => dte(day.date, o.ex) >= minD) || st.opts.at(-1);
-        if (!o || o.trades < MINT || o.oiLots < MINOI || (o.ivSpike ?? st.atmSpike)) continue;
+        if (!o || o.stale || o.trades < MINT || o.oiLots < MINOI || (o.ivSpike ?? st.atmSpike)) continue;
         const ic = st.dir > 0 ? 1 : 0, key = K => `${st.s}|${o.ex}|${K}|${ic}`, ivU = o.iv || st.atmIv;
         const base = { s: st.s, sig: day.date, variant, agree: st.agree, ratio: ivU ? ivU / st.hv : null, beR: o.be / o.typ, al, rsk };
         open.push({ ...base, kind: 'single', legs: [{ key: key(o.K), w: 1 }] });
